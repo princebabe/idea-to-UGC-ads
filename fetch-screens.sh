@@ -14,9 +14,17 @@
 
 set -euo pipefail
 
-PROJECT_ID="12008397168732672960"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MANIFEST="$SCRIPT_DIR/screens.json"
 STITCH_URL="${STITCH_HOST:-https://stitch.googleapis.com/mcp}"
-SCREENS_DIR="$(cd "$(dirname "$0")" && pwd)/screens"
+SCREENS_DIR="$SCRIPT_DIR/screens"
+
+if [ ! -f "$MANIFEST" ]; then
+  echo "Error: screens.json manifest not found at $MANIFEST" >&2
+  exit 1
+fi
+
+PROJECT_ID=$(jq -r '.project.id' "$MANIFEST")
 
 mkdir -p "$SCREENS_DIR/images" "$SCREENS_DIR/code"
 
@@ -64,8 +72,12 @@ EOF
 echo "Fetching screen list for project $PROJECT_ID..."
 SCREENS_RESPONSE=$(call_tool "list_screens" "{\"projectId\": \"$PROJECT_ID\"}")
 
-# Parse screen data — extract screen IDs, titles, code URLs, and image URLs
-SCREEN_COUNT=$(echo "$SCREENS_RESPONSE" | jq -r '.result.content[]?.text // empty' 2>/dev/null | jq -r '.screens | length' 2>/dev/null || echo "0")
+# Parse screen data — extract screen count
+SCREENS_TEXT=$(echo "$SCREENS_RESPONSE" | jq -r '.result.content[]?.text // empty' 2>/dev/null || true)
+SCREEN_COUNT=0
+if [ -n "$SCREENS_TEXT" ]; then
+  SCREEN_COUNT=$(echo "$SCREENS_TEXT" | jq -r '.screens | length' 2>/dev/null || echo "0")
+fi
 
 if [ "$SCREEN_COUNT" = "0" ]; then
   echo "Warning: Could not parse screens from API response. Falling back to manifest." >&2
@@ -73,25 +85,24 @@ if [ "$SCREEN_COUNT" = "0" ]; then
   echo "$SCREENS_RESPONSE" | head -c 500 >&2
   echo "" >&2
 
-  # Fall back to screen IDs from the manifest
-  if [ ! -f "$(dirname "$0")/screens.json" ]; then
-    echo "Error: screens.json manifest not found." >&2
-    exit 1
-  fi
-
   echo "Using screens.json manifest to fetch individual screens..."
-  SCREEN_IDS=$(jq -r '.screens[].id' "$(dirname "$0")/screens.json")
+  SCREEN_IDS=$(jq -r '.screens[].id' "$MANIFEST")
 
   for SCREEN_ID in $SCREEN_IDS; do
-    SCREEN_TITLE=$(jq -r ".screens[] | select(.id == \"$SCREEN_ID\") | .title" "$(dirname "$0")/screens.json")
+    SCREEN_TITLE=$(jq -r ".screens[] | select(.id == \"$SCREEN_ID\") | .title" "$MANIFEST")
     echo "Fetching screen: $SCREEN_TITLE ($SCREEN_ID)..."
 
     # Get screen details
     SCREEN_RESPONSE=$(call_tool "get_screen" "{\"projectId\": \"$PROJECT_ID\", \"screenId\": \"$SCREEN_ID\"}")
 
     # Extract download URLs from response
-    CODE_URL=$(echo "$SCREEN_RESPONSE" | jq -r '.result.content[]?.text // empty' 2>/dev/null | jq -r '.htmlCode.downloadUrl // empty' 2>/dev/null || true)
-    IMAGE_URL=$(echo "$SCREEN_RESPONSE" | jq -r '.result.content[]?.text // empty' 2>/dev/null | jq -r '.screenshot.downloadUrl // empty' 2>/dev/null || true)
+    SCREEN_TEXT=$(echo "$SCREEN_RESPONSE" | jq -r '.result.content[]?.text // empty' 2>/dev/null || true)
+    CODE_URL=""
+    IMAGE_URL=""
+    if [ -n "$SCREEN_TEXT" ]; then
+      CODE_URL=$(echo "$SCREEN_TEXT" | jq -r '.htmlCode.downloadUrl // empty' 2>/dev/null || true)
+      IMAGE_URL=$(echo "$SCREEN_TEXT" | jq -r '.screenshot.downloadUrl // empty' 2>/dev/null || true)
+    fi
 
     # Download code
     if [ -n "$CODE_URL" ]; then
@@ -113,7 +124,7 @@ else
   echo "Found $SCREEN_COUNT screens."
 
   # Parse and download each screen
-  echo "$SCREENS_RESPONSE" | jq -r '.result.content[]?.text // empty' | jq -c '.screens[]' | while IFS= read -r screen; do
+  echo "$SCREENS_TEXT" | jq -c '.screens[]' | while IFS= read -r screen; do
     SCREEN_NAME=$(echo "$screen" | jq -r '.name // empty')
     SCREEN_ID=$(echo "$SCREEN_NAME" | sed 's|.*/screens/||')
     SCREEN_TITLE=$(echo "$screen" | jq -r '.title // empty')
